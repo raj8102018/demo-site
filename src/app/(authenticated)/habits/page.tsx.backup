@@ -1,0 +1,340 @@
+'use client';
+
+import { useState, useEffect, useMemo } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { OnboardingWrapper } from '@/components/onboarding/onboarding-wrapper';
+import { HabitGrid } from '@/components/habits/habit-grid';
+import { HabitFilters } from '@/components/habits/habit-filters';
+import HabitSearchFilter from '@/components/habits/habit-search-filter';
+import { useCreateHabitFromTemplate, useSearchHabits, useFilterHabits } from '@/lib/api/hooks/use-habits';
+import dynamic from 'next/dynamic';
+
+const HabitTemplatesBrowser = dynamic(() => import('@/components/habits/habit-templates-browser').then(mod => ({ default: mod.HabitTemplatesBrowser })), {
+  loading: () => <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"><div className="bg-white dark:bg-gray-800 rounded-lg p-6 animate-pulse"><div className="h-64 w-96"></div></div></div>,
+  ssr: false
+});
+
+const EnhancedTemplateBrowser = dynamic(() => import('@/components/habits/enhanced-template-browser'), {
+  loading: () => <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"><div className="bg-white dark:bg-gray-800 rounded-lg p-6 animate-pulse"><div className="h-64 w-96"></div></div></div>,
+  ssr: false
+});
+
+const HabitDetailModal = dynamic(() => import('@/components/habits/habit-detail-modal').then(mod => ({ default: mod.HabitDetailModal })), {
+  loading: () => <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"><div className="bg-white dark:bg-gray-800 rounded-lg p-6 animate-pulse"><div className="h-64 w-96"></div></div></div>,
+  ssr: false
+});
+
+const HabitCreateForm = dynamic(() => import('@/components/habits/habit-create-form').then(mod => ({ default: mod.HabitCreateForm })), {
+  loading: () => <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"><div className="bg-white dark:bg-gray-800 rounded-lg p-6 animate-pulse"><div className="h-64 w-96"></div></div></div>,
+  ssr: false
+});
+import { Button } from '@/components/ui/button';
+import { PlusIcon, ChartBarIcon, ArrowPathIcon } from '@heroicons/react/24/outline';
+import { HabitsPageSkeleton } from '@/components/ui/advanced-skeletons';
+import { habitsApi } from '@/lib/api/habits';
+
+export default function HabitsPage() {
+  const queryClient = useQueryClient();
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedHabitId, setSelectedHabitId] = useState<string | null>(null);
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  
+  // Search and filter state
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeFilters, setActiveFilters] = useState<{
+    category?: string;
+    status?: string;
+    frequency?: string;
+    is_active?: boolean;
+    min_streak?: number;
+    max_streak?: number;
+  }>({});
+  // Remove displayedHabits state - we'll use habitsToDisplay directly
+
+  // Use React Query to fetch habits - use same query key as dashboard for consistency
+  const { data: habits = [], isLoading, error, refetch } = useQuery({
+    queryKey: ['habits'],
+    queryFn: () => habitsApi.getHabits(),
+    staleTime: 1000 * 30, // 30 seconds - shorter cache for real-time updates
+    refetchOnWindowFocus: true, // Refetch when user returns to tab
+  });
+
+  // Search query
+  const { data: searchResults = [], isLoading: isSearching } = useSearchHabits(searchQuery);
+  
+  // Memoize activeFilters to prevent infinite re-renders
+  const memoizedActiveFilters = useMemo(() => activeFilters, [
+    activeFilters.category,
+    activeFilters.status,
+    activeFilters.frequency,
+    activeFilters.is_active,
+    activeFilters.min_streak,
+    activeFilters.max_streak
+  ]);
+
+  // Filter query
+  const { data: filterResults = [], isLoading: isFiltering } = useFilterHabits(memoizedActiveFilters);
+
+  // Memoize search and filter results to prevent infinite re-renders
+  const memoizedSearchResults = useMemo(() => {
+    return searchResults || [];
+  }, [searchResults?.length, searchResults?.map(h => h.id).join(',')]);
+  
+  const memoizedFilterResults = useMemo(() => {
+    return filterResults || [];
+  }, [filterResults?.length, filterResults?.map(h => h.id).join(',')]);
+
+  // Use mutation hook for template creation
+  const createHabitFromTemplateMutation = useCreateHabitFromTemplate();
+
+  // Memoize the habits to display to prevent infinite re-renders
+  const habitsToDisplay = useMemo(() => {
+    // Apply search results if searching
+    if (searchQuery.trim()) {
+      return memoizedSearchResults;
+    }
+    // Apply filter results if filtering
+    else if (Object.values(memoizedActiveFilters).some(v => v !== undefined && v !== null && v !== '')) {
+      return memoizedFilterResults;
+    }
+    // Apply category filter if no search/filter
+    else if (selectedCategory !== 'all') {
+      return habits.filter(habit => habit.category === selectedCategory);
+    }
+    // Default to all habits
+    return habits;
+  }, [habits, memoizedSearchResults, memoizedFilterResults, searchQuery, memoizedActiveFilters, selectedCategory]);
+
+  // No need for useEffect - habitsToDisplay is already computed and memoized
+
+  // Function to invalidate habits cache
+  const invalidateHabitsCache = () => {
+    queryClient.invalidateQueries({ queryKey: ['habits'] });
+    queryClient.invalidateQueries({ queryKey: ['habits', 'search'] });
+    queryClient.invalidateQueries({ queryKey: ['habits', 'filter'] });
+    queryClient.invalidateQueries({ queryKey: ['habits', 'analytics'] });
+  };
+
+  // Listen for habit changes from chat
+  useEffect(() => {
+    const handleHabitChange = () => {
+      invalidateHabitsCache();
+    };
+
+    // Listen for custom events from chat
+    window.addEventListener('habitChanged', handleHabitChange);
+    
+    return () => {
+      window.removeEventListener('habitChanged', handleHabitChange);
+    };
+  }, [queryClient]);
+
+  const handleCategoryChange = (category: string) => {
+    setSelectedCategory(category);
+  };
+
+  const handleSearch = (query: string) => {
+    setSearchQuery(query);
+  };
+
+  const handleFilter = (filters: typeof activeFilters) => {
+    setActiveFilters(filters);
+  };
+
+  const handleClearSearchAndFilters = () => {
+    setSearchQuery('');
+    setActiveFilters({});
+  };
+
+  const handleHabitClick = (habit: any) => {
+    setSelectedHabitId(habit.id);
+  };
+
+  const handleHabitChanged = () => {
+    // React Query will automatically handle data invalidation
+    // No need for manual refresh triggers
+  };
+
+  const handleCloseModal = () => {
+    setSelectedHabitId(null);
+  };
+
+  const handleCreateHabit = () => {
+    setShowTemplates(true);
+  };
+
+  const handleCreateFromScratch = () => {
+    setShowCreateForm(true);
+  };
+
+  const handleHabitCreated = (habit: any) => {
+    // Close the create form
+    setShowCreateForm(false);
+    // React Query will automatically handle data invalidation
+  };
+
+  const handleSelectTemplate = async (template: any) => {
+    try {
+      // Check if habit already exists
+      const existingHabits = await habitsApi.getHabits();
+      const duplicateHabit = existingHabits.find(habit => 
+        habit.name.toLowerCase() === template.name.toLowerCase() &&
+        habit.category === template.category &&
+        habit.is_active // Only check active habits
+      );
+      
+      if (duplicateHabit) {
+        alert(`A habit "${template.name}" already exists in the ${template.category} category. Please choose a different template or create a custom habit.`);
+        return;
+      }
+      
+      console.log('🔍 DEBUG: Creating habit from template:', template);
+      
+      // Use the mutation hook - this will automatically invalidate queries and refresh data
+      createHabitFromTemplateMutation.mutate(template.id, {
+        onSuccess: () => {
+          console.log('🔍 DEBUG: Habit created from template successfully');
+          setShowTemplates(false);
+        },
+        onError: (error) => {
+          console.error('🔍 DEBUG: Error creating habit from template:', error);
+          alert('Failed to create habit from template. Please try again.');
+        }
+      });
+    } catch (error) {
+      console.error('Error checking for duplicate habits:', error);
+      alert('Failed to check for existing habits. Please try again.');
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <OnboardingWrapper>
+        <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+          <HabitsPageSkeleton />
+        </div>
+      </OnboardingWrapper>
+    );
+  }
+
+  return (
+    <OnboardingWrapper>
+      <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
+          {/* Header */}
+          <div className="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+              <div className="py-4 lg:py-6">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                  <div>
+                    <h1 className="text-2xl lg:text-3xl font-bold text-gray-900 dark:text-white flex items-center">
+                      <ChartBarIcon className="h-6 w-6 lg:h-8 lg:w-8 mr-2 lg:mr-3 accent-text-600 dark:accent-text-400" />
+                      Habits
+                    </h1>
+                    <p className="mt-2 text-sm lg:text-base text-gray-600 dark:text-gray-400">
+                      Build consistency and achieve your long-term goals
+                    </p>
+                  </div>
+                  <div className="flex space-x-2">
+                    <Button
+                      onClick={() => refetch()}
+                      variant="outline"
+                      className="min-h-[44px] px-4"
+                      disabled={isLoading}
+                    >
+                      <ArrowPathIcon className={`h-5 w-5 mr-2 ${isLoading ? 'animate-spin' : ''}`} />
+                      <span className="hidden sm:inline">Refresh</span>
+                    </Button>
+                    <Button
+                      onClick={handleCreateFromScratch}
+                      className="bg-gray-600 hover:bg-gray-700 text-white min-h-[44px] px-4"
+                    >
+                      <PlusIcon className="h-5 w-5 mr-2" />
+                      <span className="hidden sm:inline">Create Custom</span>
+                      <span className="sm:hidden">Custom</span>
+                    </Button>
+                    <Button
+                      onClick={handleCreateHabit}
+                      className="accent-bg-600 hover:accent-bg-700 text-white min-h-[44px] px-4"
+                    >
+                      <PlusIcon className="h-5 w-5 mr-2" />
+                      <span className="hidden sm:inline">From Template</span>
+                      <span className="sm:hidden">Template</span>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Main Content */}
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 lg:py-8">
+            {/* Search and Advanced Filters */}
+            <div className="mb-6 lg:mb-8">
+              <HabitSearchFilter
+                onSearch={handleSearch}
+                onFilter={handleFilter}
+                onClear={handleClearSearchAndFilters}
+              />
+            </div>
+
+            {/* Category Filters */}
+            <div className="mb-6 lg:mb-8">
+              <HabitFilters
+                selectedCategory={selectedCategory}
+                onCategoryChange={handleCategoryChange}
+              />
+            </div>
+
+            {/* Results Summary */}
+            {(searchQuery || Object.values(activeFilters).some(v => v !== undefined && v !== null && v !== '')) && (
+              <div className="mb-4">
+                <p className="text-sm text-gray-600 dark:text-gray-400">
+                  {isSearching || isFiltering ? (
+                    'Searching...'
+                  ) : (
+                    `Showing ${habitsToDisplay.length} habit${habitsToDisplay.length !== 1 ? 's' : ''}`
+                  )}
+                </p>
+              </div>
+            )}
+
+            {/* Habit Grid */}
+            <div className="mb-6 lg:mb-8">
+              <HabitGrid
+                habits={habitsToDisplay}
+                selectedCategory={selectedCategory}
+                onHabitClick={handleHabitClick}
+                isLoading={isLoading || isSearching || isFiltering}
+              />
+            </div>
+
+            {/* Enhanced Templates Browser */}
+            {showTemplates && (
+              <EnhancedTemplateBrowser
+                onClose={() => setShowTemplates(false)}
+                onSelectTemplate={handleSelectTemplate}
+              />
+            )}
+          </div>
+
+          {/* Habit Detail Modal */}
+          {selectedHabitId && (
+            <HabitDetailModal
+              habitId={selectedHabitId}
+              onClose={handleCloseModal}
+              onHabitChanged={handleHabitChanged}
+            />
+          )}
+
+          {/* Habit Create Form */}
+          {showCreateForm && (
+            <HabitCreateForm
+              onClose={() => setShowCreateForm(false)}
+              onHabitCreated={handleHabitCreated}
+            />
+          )}
+        </div>
+      </OnboardingWrapper>
+    );
+  }
